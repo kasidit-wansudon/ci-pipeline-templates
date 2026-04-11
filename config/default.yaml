@@ -1,0 +1,3 @@
+# Default configuration for ci-pipeline-templates
+version: "1.0"
+environment: development
