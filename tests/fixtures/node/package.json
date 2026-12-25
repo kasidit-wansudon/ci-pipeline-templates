@@ -1,0 +1,9 @@
+{
+  "name": "fixture",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node -e \"require('fs').writeFileSync('built', '')\"",
+    "test": "node -e \"require('fs').accessSync('built')\""
+  }
+}
