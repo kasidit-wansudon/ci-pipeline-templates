@@ -84,6 +84,20 @@ class Rules(unittest.TestCase):
             self.assertIn(f"`{name}`", row)
 
 
+class Examples(unittest.TestCase):
+    def test_callers_grant_what_the_templates_need(self):
+        # GitHub refuses the whole run otherwise, and actionlint does not see it.
+        templates = {installed_name(path): load(path) for path in TEMPLATES}
+        level = {"none": 0, "read": 1, "write": 2}
+        for example in EXAMPLES:
+            workflow = load(example)
+            for name, job in workflow["jobs"].items():
+                granted = job.get("permissions", workflow["permissions"])
+                for scope, needed in templates[Path(job["uses"]).name]["permissions"].items():
+                    with self.subTest(example=example.name, job=name, scope=scope):
+                        self.assertGreaterEqual(level[granted.get(scope, "none")], level[needed])
+
+
 class Actionlint(unittest.TestCase):
     @unittest.skipUnless(shutil.which("actionlint"), "needs actionlint")
     def test_examples_with_their_templates(self):
