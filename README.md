@@ -1,163 +1,89 @@
 # ci-pipeline-templates
 
-Reusable GitHub Actions workflows for PHP/Laravel, Go, Node.js, and Docker deployments. Copy, reference, or call as reusable workflows.
+Reusable GitHub Actions workflows for Laravel, Go, Node.js and Docker images. They are files to copy into your project: read them, change them, they are yours.
 
-[![GitHub Actions](https://img.shields.io/badge/GitHub-Actions-blue)](https://github.com/features/actions)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+## Start
 
-## Available Templates
+GitHub runs workflows only from `.github/workflows`, without subdirectories. So copy the ones you need under the name in their first line, and the example that calls them as `ci.yml`. For a Go service:
 
-| Template | File | Triggers |
-|----------|------|---------|
-| Laravel Test | `laravel/test.yml` | push, PR |
-| Laravel Deploy | `laravel/deploy.yml` | push to main |
-| Go Test & Build | `go/test.yml` | push, PR |
-| Go Docker Push | `go/docker.yml` | push to main |
-| Node.js Test | `nodejs/test.yml` | push, PR |
-| Notify Slack | `shared/notify-slack.yml` | reusable |
-| Semver Tag | `shared/semver-tag.yml` | push to main |
+```bash
+git clone https://github.com/kasidit-wansudon/ci-pipeline-templates /tmp/ci
+mkdir -p .github/workflows
+cp /tmp/ci/templates/go/test.yml          .github/workflows/go-test.yml
+cp /tmp/ci/templates/go/docker.yml        .github/workflows/go-docker.yml
+cp /tmp/ci/templates/shared/semver-tag.yml .github/workflows/semver-tag.yml
+cp /tmp/ci/examples/go.yml                .github/workflows/ci.yml
+```
 
-## Usage
+Your `ci.yml` then says what happens when:
 
 ```yaml
-# In your project's .github/workflows/ci.yml
-name: CI
-
-on: [push, pull_request]
+on:
+  push: { branches: [main] }
+  pull_request:
 
 jobs:
   test:
-    uses: kasidit-wansudon/ci-pipeline-templates/.github/workflows/laravel/test.yml@main
+    uses: ./.github/workflows/go-test.yml
     with:
-      php-version: "8.3"
-      mysql-version: "8.0"
-    secrets:
-      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      min-coverage: 70
 ```
 
-## Laravel Test Workflow
+To share them between projects, commit the copies to one repository of yours and call `uses: you/ci/.github/workflows/go-test.yml@<commit>`. That does not work with this repository, because the files are not in the directory that GitHub wants.
 
-```yaml
-# templates/laravel/test.yml
-name: Laravel Tests
+## Templates
 
-on:
-  workflow_call:
-    inputs:
-      php-version:
-        type: string
-        default: "8.3"
+| Template | What it does | Inputs, secrets, outputs |
+|---|---|---|
+| [`laravel/test.yml`](templates/laravel/test.yml) | Composer, migrations up, down and up again on a real MySQL, Pint, `artisan test` | `php-version`, `mysql-version`, `extensions`, `min-coverage` |
+| [`laravel/deploy.yml`](templates/laravel/deploy.yml) | [deploy-kit](https://github.com/kasidit-wansudon/deploy-kit) over ssh, with exactly the commit that was tested | `environment`, `deploy-kit-version`; `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS`, `SLACK_WEBHOOK` |
+| [`go/test.yml`](templates/go/test.yml) | Tidy `go.mod`, build, golangci-lint, tests with race detector and coverage limit | `min-coverage`, `golangci-lint-version` |
+| [`go/docker.yml`](templates/go/docker.yml) | Build an image; publish it unless it is a pull request | `registry`, `image`, `version`, `platforms`; `REGISTRY_USER`, `REGISTRY_PASSWORD`; `digest` |
+| [`nodejs/test.yml`](templates/nodejs/test.yml) | `npm ci`, then `lint`, `typecheck`, `build` if they exist, and `test` | `node-versions` |
+| [`shared/semver-tag.yml`](templates/shared/semver-tag.yml) | Next version from conventional commits | `tag` |
+| [`shared/notify-slack.yml`](templates/shared/notify-slack.yml) | Result of a job to a Slack webhook | `status`, `environment`; `SLACK_WEBHOOK` |
 
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    services:
-      mysql:
-        image: mysql:8.0
-        env:
-          MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: test_db
-        options: --health-cmd="mysqladmin ping"
-    steps:
-      - uses: actions/checkout@v4
+Complete callers: [laravel](examples/laravel.yml) (test, deploy), [go](examples/go.yml) (test, tag, image), [nodejs](examples/nodejs.yml) (test on three versions, notify).
 
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ inputs.php-version }}
-          extensions: mbstring, pdo_mysql, redis
+### How a version is chosen
 
-      - name: Install dependencies
-        run: composer install --no-progress --prefer-dist
+`semver-tag` looks at the commits since the last `vX.Y.Z` tag that is part of the branch.
 
-      - name: Copy .env
-        run: cp .env.example .env && php artisan key:generate
+| Commit | 1.2.3 becomes | 0.4.1 becomes |
+|---|---|---|
+| `feat!: …`, or `BREAKING CHANGE: …` in the text | 2.0.0 | 0.5.0 |
+| `feat: …` | 1.3.0 | 0.5.0 |
+| `fix: …`, `perf: …`, `revert: …` | 1.2.4 | 0.4.2 |
+| anything else | no tag | no tag |
 
-      - name: Run migrations
-        run: php artisan migrate --env=testing
+The first tag is `v0.1.0`. Go from 0.x to `v1.0.0` by tagging it yourself. A tag that a workflow pushes does not start other workflows, so use the output `tag` in the same run, as the Go example does.
 
-      - name: Run PHPUnit
-        run: php artisan test --parallel --coverage-clover coverage.xml
+## Decisions
 
-      - name: Upload coverage
-        uses: codecov/codecov-action@v4
-        with:
-          file: coverage.xml
+- Actions are pinned to a commit, with the version as a comment. A tag can be moved to other code, a commit cannot. Dependabot updates both.
+- No `${{ }}` inside a script. A commit message is text from strangers and reaches the shell only as a variable.
+- Every workflow asks for the smallest permissions that work, and has a time limit.
+- A deploy is never cancelled by a newer one, it waits. If a third push arrives, GitHub drops the one that was waiting.
+- Slack being down gives a warning, not a red build.
+
+## Tests
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install pyyaml
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python tests/check_actions.py   # needs the network
 ```
 
-## Go Test & Build Workflow
+The unit tests take the shell steps out of the YAML files and run them: versions are counted in real git repositories, a local server plays Slack, the Go and Node.js steps run in small projects, and the ssh files of the deploy are read back by `ssh`. Others check the rules above. With [actionlint](https://github.com/rhysd/actionlint) in the `PATH` the examples are checked together with the templates they call. `check_actions.py` compares every pin with its tag on GitHub.
 
-```yaml
-# templates/go/test.yml
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.21"
+The Laravel steps need a project, a MySQL with an empty database and the pcov extension. They were last run with a new Laravel 13 project, PHP 8.5 and MySQL 9.6:
 
-      - name: Lint
-        uses: golangci/golangci-lint-action@v4
-
-      - name: Test
-        run: go test -race -coverprofile=coverage.out ./...
-
-      - name: Build
-        run: go build -v ./...
+```bash
+LARAVEL_APP=~/my-app DB_HOST=127.0.0.1 DB_PORT=3306 DB_DATABASE=testing DB_USERNAME=root DB_PASSWORD=... \
+  .venv/bin/python tests/test_stacks.py Laravel
 ```
 
-## Docker Build & Push Workflow
-
-```yaml
-# templates/go/docker.yml
-jobs:
-  docker:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ inputs.registry }}
-          username: ${{ secrets.REGISTRY_USER }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
-      - uses: docker/build-push-action@v5
-        with:
-          push: true
-          tags: ${{ inputs.registry }}/${{ inputs.image }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-```
-
-## Shared: Slack Notification
-
-```yaml
-# templates/shared/notify-slack.yml
-on:
-  workflow_call:
-    inputs:
-      status: { type: string, required: true }
-      environment: { type: string }
-    secrets:
-      SLACK_WEBHOOK: { required: true }
-
-jobs:
-  notify:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Notify
-        uses: 8398a7/action-slack@v3
-        with:
-          status: ${{ inputs.status }}
-          webhook_url: ${{ secrets.SLACK_WEBHOOK }}
-```
-
-## Related Projects
-
-- [deploy-kit](https://github.com/kasidit-wansudon/deploy-kit)
-- [k8s-helm-charts](https://github.com/kasidit-wansudon/k8s-helm-charts)
+**Not tested:** the workflows as a whole on GitHub. The third-party actions, the MySQL service, and pushing an image have only been checked by reading and linting, not by running. The deploy was run once with deploy-kit against an ssh server on the same machine.
 
 ## License
 
