@@ -1,0 +1,82 @@
+# Copy to .github/workflows/laravel-deploy.yml
+# Runs https://github.com/kasidit-wansudon/deploy-kit with the deploy.yaml of
+# the project. Nothing in here is about Laravel, deploy.yaml is.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: In deploy.yaml, and the GitHub environment with its rules and secrets
+        type: string
+        default: production
+      deploy-kit-version:
+        description: Branch, tag or commit. Pin a commit, it gets your ssh key
+        type: string
+        default: latest
+    secrets:
+      SSH_PRIVATE_KEY:
+        required: true
+      SSH_KNOWN_HOSTS:
+        description: The output of ssh-keyscan, compared once with the server
+        required: true
+      SLACK_WEBHOOK:
+        description: For notify in deploy.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ inputs.environment }}
+    # One after the other. Stopping a running deploy would make it roll back.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install deploy-kit
+        env:
+          VERSION: ${{ inputs.deploy-kit-version }}
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/kasidit-wansudon/deploy-kit/cmd/deploy@$VERSION"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Not in ~/.ssh, which belongs to somebody on a self-hosted runner.
+      - name: Prepare ssh
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ssh"
+          cd "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > known_hosts
+          ssh-keygen -y -P '' -f key > /dev/null || {
+            echo "::error::SSH_PRIVATE_KEY is not a private key without passphrase"
+            exit 1
+          }
+          printf '%s\n' "IdentityFile $PWD/key" "UserKnownHostsFile $PWD/known_hosts" "StrictHostKeyChecking yes" > config
+          echo "DEPLOY_SSH_COMMAND=ssh -F $PWD/config" >> "$GITHUB_ENV"
+
+      # The commit that was tested, not the newest one of the branch.
+      - name: Deploy
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+        run: deploy run --env "$ENVIRONMENT" --commit "$GITHUB_SHA"
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"

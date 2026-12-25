@@ -1,0 +1,55 @@
+# Copy to .github/workflows/notify-slack.yml
+name: Notify Slack
+
+on:
+  workflow_call:
+    inputs:
+      status:
+        description: "The result of a job: success, failure, cancelled or skipped"
+        type: string
+        required: true
+      environment:
+        type: string
+        default: ""
+    secrets:
+      SLACK_WEBHOOK:
+        required: true
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Commit messages and branch names are written by anybody who can open a
+      # pull request. They reach the script as variables and never as code.
+      - name: Send
+        env:
+          STATUS: ${{ inputs.status }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title }}
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+        run: |
+          payload=$(jq -n '
+            def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+            {success: ["#2eb67d", "passed"], failure: ["#e01e5a", "failed"]}[env.STATUS]
+              // ["#8d8d8d", env.STATUS] | . as [$color, $verb] |
+            "\(env.GITHUB_SERVER_URL)/\(env.GITHUB_REPOSITORY)/actions/runs/\(env.GITHUB_RUN_ID)" as $run |
+            (if env.ENVIRONMENT == "" then "" else " on " + env.ENVIRONMENT end) as $where |
+            "\(env.GITHUB_WORKFLOW) \($verb)\($where)" as $title |
+            (env.COMMIT_MESSAGE | split("\n")[0] // "" | .[:200]) as $commit |
+            {attachments: [{
+              color: $color,
+              fallback: ($title | esc),
+              text: "*<\($run)|\($title | esc)>*\n\(env.GITHUB_REPOSITORY)@\(env.GITHUB_REF_NAME | esc) `\(env.GITHUB_SHA[:7])` \($commit | esc)"
+            }]}')
+          # A chat that is down is no reason for a red build. The status is read
+          # from the answer because some versions of curl (8.14) report success
+          # for a 404 when --fail and --retry are used together.
+          answer=$(printf '%s' "$payload" |
+            curl --silent --show-error --max-time 10 --retry 3 --write-out ' %{http_code}' \
+              --header 'Content-Type: application/json' --data-binary @- "$SLACK_WEBHOOK") || true
+          if [ "${answer##* }" != 200 ]; then
+            echo "::warning::Slack did not take the message: $answer"
+          fi

@@ -1,0 +1,36 @@
+# .github/workflows/ci.yml of a Go service: every feat or fix on main becomes
+# a version and an image.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/go-test.yml
+    with:
+      min-coverage: 70
+
+  tag:
+    needs: test
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/semver-tag.yml
+
+  # In the same run, because a tag pushed with the token of a workflow does
+  # not start another workflow.
+  image:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/go-docker.yml
+    with:
+      version: ${{ needs.tag.outputs.tag }}

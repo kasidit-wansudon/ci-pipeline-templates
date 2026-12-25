@@ -1,0 +1,27 @@
+# .github/workflows/ci.yml of a Node.js package
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/nodejs-test.yml
+    with:
+      node-versions: '["22", "24", "26"]'
+
+  # A pull request from a fork has no secrets, so only main is reported.
+  notify:
+    needs: test
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    permissions: {}
+    uses: ./.github/workflows/notify-slack.yml
+    with:
+      status: ${{ needs.test.result }}
+    secrets:
+      SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}

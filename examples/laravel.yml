@@ -1,0 +1,29 @@
+# .github/workflows/ci.yml of a Laravel project that uses deploy-kit
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/laravel-test.yml
+    with:
+      php-version: "8.5"
+      mysql-version: "8.4"
+      min-coverage: 60
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/laravel-deploy.yml
+    with:
+      environment: production
+    secrets:
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+      SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}

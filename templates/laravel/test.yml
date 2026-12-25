@@ -1,0 +1,96 @@
+# Copy to .github/workflows/laravel-test.yml
+name: Laravel test
+
+on:
+  workflow_call:
+    inputs:
+      php-version:
+        type: string
+        default: "8.5"
+      mysql-version:
+        type: string
+        default: "8.4"
+      extensions:
+        description: Added to the ones PHP has anyway
+        type: string
+        default: pdo_mysql, bcmath, intl
+      min-coverage:
+        description: Fail when fewer percent of the lines are tested
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:${{ inputs.mysql-version }}
+        env:
+          # Lives as long as the job and cannot be reached from outside.
+          MYSQL_ROOT_PASSWORD: ci
+          MYSQL_DATABASE: testing
+        ports:
+          - 3306:3306
+        # Over TCP: while the image sets itself up, a temporary server
+        # answers on the socket and then goes away again.
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci"
+          --health-interval=3s --health-timeout=5s --health-retries=40
+    env:
+      # Real variables win over .env and over <env> in phpunit.xml, which in a
+      # new Laravel project says sqlite.
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_DATABASE: testing
+      DB_USERNAME: root
+      DB_PASSWORD: ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.extensions }}
+          coverage: pcov
+          tools: composer:v2
+
+      # The last line only: a PHP newer than composer prints notices before it.
+      - name: Find the composer cache
+        id: composer
+        run: echo "dir=$(composer config cache-files-dir | tail -n 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.composer.outputs.dir }}
+          key: composer-${{ inputs.php-version }}-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ inputs.php-version }}-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Prepare the application
+        run: |
+          [ -e .env ] || cp .env.example .env
+          php artisan key:generate --no-interaction
+
+      # Tests that use RefreshDatabase never see a migration that fails only
+      # on the way down.
+      - name: Migrate up, down and up again
+        run: |
+          php artisan migrate --force
+          php artisan migrate:refresh --force
+
+      - name: Code style
+        run: if [ -x vendor/bin/pint ]; then vendor/bin/pint --test; fi
+
+      - name: Test
+        env:
+          MIN: ${{ inputs.min-coverage }}
+        run: php artisan test --coverage --min="$MIN"
