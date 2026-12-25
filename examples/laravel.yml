@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# One push after the other. Otherwise an older commit whose tests take longer
+# would go live after the newer one and replace it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     uses: ./.github/workflows/laravel-test.yml

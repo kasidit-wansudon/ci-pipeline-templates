@@ -29,6 +29,8 @@ jobs:
       min-coverage: 70
 ```
 
+A template cannot have more rights than its caller. `semver-tag.yml` needs `contents: write` and `go-docker.yml` needs `packages: write`; the examples show where to put that.
+
 To share them between projects, commit the copies to one repository of yours and call `uses: you/ci/.github/workflows/go-test.yml@<commit>`. That does not work with this repository, because the files are not in the directory that GitHub wants.
 
 ## Templates
@@ -63,7 +65,7 @@ The first tag is `v0.1.0`. Go from 0.x to `v1.0.0` by tagging it yourself. A tag
 - Actions are pinned to a commit, with the version as a comment. A tag can be moved to other code, a commit cannot. Dependabot updates both.
 - No `${{ }}` inside a script. A commit message is text from strangers and reaches the shell only as a variable.
 - Every workflow asks for the smallest permissions that work, and has a time limit.
-- A deploy is never cancelled by a newer one, it waits. If a third push arrives, GitHub drops the one that was waiting.
+- A deploy is never cancelled by a newer one, it waits. If a third push arrives, GitHub drops the one that was waiting. The Laravel example treats whole runs like this, so that a slow test cannot put an older commit live after a newer one.
 - Slack being down gives a warning, not a red build.
 
 ## Tests
